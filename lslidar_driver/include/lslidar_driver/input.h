@@ -55,9 +55,6 @@ static uint16_t MSOP_DATA_PORT_NUMBER = 2368;   // lslidar default data port on 
      *
      * @param private_nh  一个NodeHandled,用于通过节点传递参数
      * @param port
-     * @returns 0 if successful,
-     *          -1 if end of file
-     *          >0 if incomplete packet (is this possible?)
  */
 class Input
 {
@@ -68,6 +65,7 @@ public:
   {
   }
 
+  // Payload bytes received, 0 for no packet, or -1 at end of input.
   virtual int getPacket(lslidar_msgs::msg::LslidarPacket::UniquePtr &packet) = 0;
 
   int getRpm(void);

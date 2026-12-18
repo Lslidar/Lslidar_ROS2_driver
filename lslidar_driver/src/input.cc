@@ -1,4 +1,6 @@
 #include "lslidar_driver/input.h"
+#include <algorithm>
+#include <cstring>
 
 extern volatile sig_atomic_t flag;
 namespace lslidar_driver
@@ -285,7 +287,7 @@ namespace lslidar_driver
                 {
                     perror("recvfail");
                     RCLCPP_ERROR(private_nh_->get_logger(),"recvfail");
-                    return 1;
+                    return 0;
                 }
             }
             else if ((size_t)nbytes <= packet_size_input || (size_t)nbytes >= 50)
@@ -353,9 +355,11 @@ namespace lslidar_driver
         struct pcap_pkthdr *header;
         const u_char *pkt_data;
         while (flag == 1)
-            {
-            int res;
-            if ((res = pcap_next_ex(pcap_, &header, &pkt_data)) >= 0)
+        {
+            const int res = pcap_next_ex(pcap_, &header, &pkt_data);
+            if (res == 0)
+                continue;
+            if (res > 0)
             {
                 // skip packets not for the correct port and from the selected IP address
                 if (!devip_str_.empty() && (0 == pcap_offline_filter(&pcap_packet_filter_, header, pkt_data)))
@@ -363,9 +367,13 @@ namespace lslidar_driver
 
                 if (read_fast_ == false)
                     packet_rate_.sleep();
-                mempcpy(&pkt->data[0], pkt_data + 42, packet_size_input);
+                constexpr size_t payload_offset = 42; // Ethernet, IPv4 and UDP headers
+                if (header->caplen <= payload_offset)
+                    continue;
+                const size_t bytes = std::min(header->caplen - payload_offset, packet_size_input);
+                std::memcpy(pkt->data.data(), pkt_data + payload_offset, bytes);
                 empty_ = false;
-                return 0;
+                return static_cast<int>(bytes);
             }
             if (empty_)
             {

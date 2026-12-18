@@ -30,6 +30,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "lslidar_driver/lslidar_driver.h"
 #include <functional>
+#include "lslidar_driver/packet_length.h"
 
 namespace lslidar_driver
 {
@@ -545,9 +546,6 @@ namespace lslidar_driver
 	int LslidarDriver::receive_data(unsigned char *packet_bytes)
 	{
 		int link_time = 0;
-		int len_H = 0;
-		int len_L = 0;
-		int len = 0;
 		int count_2 = 0;
 		int count = 0;
 		while (count <= 0)
@@ -569,35 +567,18 @@ namespace lslidar_driver
 		count_2 = 0;
 		if (packet_bytes[1] != 0x5A)
 			return 0;
-		while (count_2 <= 0)
+		while (count < 4)
 		{
-			count_2 = serial_->read(packet_bytes + count, 2);
-			if (count_2 >= 0)
+			count_2 = serial_->read(packet_bytes + count, 4 - count);
+			if (count_2 > 0)
 				count += count_2;
 			LslidarDriver::recvThread_crc(count_2, link_time);
 		}
 
-		count_2 = 0;
-
-		if (lidar_name == "M10")
-			len = 92;
-		else if (lidar_name == "M10_GPS")
-			len = 102;
-		else if (lidar_name == "N10_P")
-			len = 108;
-		else if (lidar_name == "N10" || lidar_name == "L10")
-			len = packet_bytes[2];
-		else
-		{
-			len_H = packet_bytes[2];
-			len_L = packet_bytes[3];
-			len = len_H * 256 + len_L;
-		}
-		if (lidar_name == "M10" || lidar_name == "M10_DOUBLE" || lidar_name == "M10_GPS" || lidar_name == "M10_P" || lidar_name == "M10_PLUS")
-		{
-			if (packet_bytes[2] == 0x55 && packet_bytes[3] == 0x00)
-				len = 188;
-		}
+		const int len = frame::isDifopHeader(lidar_name, packet_bytes)
+			? frame::difop_size : frame::scanLength(lidar_name, packet_bytes);
+		if (!len || ((lidar_name == "N10" || lidar_name == "L10") && packet_bytes[2] != len))
+			return 0;
 		while (count < len)
 		{
 			count_2 = serial_->read(packet_bytes + count, len - count);
@@ -607,7 +588,7 @@ namespace lslidar_driver
 		}
 		if (lidar_name == "N10" || lidar_name == "L10" || lidar_name == "N10_P")
 		{
-			if (packet_bytes[PACKET_SIZE - 1] != N10_CalCRC8(packet_bytes, PACKET_SIZE - 1))
+			if (packet_bytes[len - 1] != N10_CalCRC8(packet_bytes, len - 1))
 				return 0;
 		}
 		return len;
@@ -715,7 +696,6 @@ namespace lslidar_driver
 			invalidValue--;
 		if (invalidValue <= 1)
 		{
-			delete packet_bytes;
 			return;
 		}
 
@@ -787,12 +767,6 @@ namespace lslidar_driver
 				idx++;
 			}
 		}
-		packet_bytes = {0x00};
-		if (packet_bytes)
-		{
-			packet_bytes = NULL;
-			delete packet_bytes;
-		}
 	}
 
 	void LslidarDriver::data_processing_2(unsigned char *packet_bytes, int len) // 处理每一包的数据
@@ -859,7 +833,6 @@ namespace lslidar_driver
 			invalidValue--;
 		if (invalidValue <= 1)
 		{
-			delete packet_bytes;
 			return;
 		}
 
@@ -943,12 +916,6 @@ namespace lslidar_driver
 				last_degree = scan_points_[idx].degree;
 				idx++;
 			}
-		}
-		packet_bytes = {0x00};
-		if (packet_bytes)
-		{
-			packet_bytes = NULL;
-			delete packet_bytes;
 		}
 	}
 
@@ -1232,8 +1199,7 @@ namespace lslidar_driver
 	{
 		if (!is_start)
 			return true;
-		// Allocate a new shared pointer for zero-copy sharing with other nodelets.
-		unsigned char *packet_bytes = new unsigned char[500];
+		unsigned char packet_bytes[frame::capacity];
 		int len = 0;
 		bool difop = false;
 		if (interface_selection == "net")
@@ -1241,63 +1207,17 @@ namespace lslidar_driver
 			auto packet = lslidar_msgs::msg::LslidarPacket::UniquePtr(
 				new lslidar_msgs::msg::LslidarPacket());
 
-			std_msgs::msg::Byte msg;
 			while (true)
 			{
-				difop = false;
-				len = 0;
-				// keep reading until full packet received
-				len = msop_input_->getPacket(packet);
-				if (packet->data[0] == 0x5a)
-				{
-					if (lidar_name == "N10" || lidar_name == "L10")
-						len = 58;
-					else if (lidar_name == "M10")
-						len = 92;
-					else if (lidar_name == "N10_P")
-						len = 108;
-					else if (lidar_name == "M10_GPS")
-						len = 102;
-					else
-					{
-						int len_H = packet->data[1];
-						int len_L = packet->data[2];
-						len = len_H * 256 + len_L;
-					}
-					for (int i = len - 1; i > 0; i--)
-						packet->data[i] = packet->data[i - 1];
-					packet->data[0] = 0xa5;
-				}
-
-				if (lidar_name == "N10" || lidar_name == "L10")
-					len = 58;
-				else if (lidar_name == "M10")
-					len = 92;
-				else if (lidar_name == "N10_P")
-					len = 108;
-				else if (lidar_name == "M10_GPS")
-					len = 102;
-				else
-				{
-					int len_H = packet->data[2];
-					int len_L = packet->data[3];
-					len = len_H * 256 + len_L;
-				}
-				if ((lidar_name == "M10" || lidar_name == "M10_DOUBLE" || lidar_name == "M10_GPS" || lidar_name == "M10_P" || lidar_name == "M10_PLUS") && compensation)
-				{
-					if (packet->data[2] == 0x55 && packet->data[3] == 0x00 && packet->data[186] == 0xFA && packet->data[187] == 0xFB)
-					{
-						len = 188;
-						difop = true;
-					}
-				}
-
-				if (len <= 0 || len >= 1000 || packet->data[0] != 0xa5 || packet->data[1] != 0x5a)
+				const int received = msop_input_->getPacket(packet);
+				if (received < 0)
+					return false;
+				if (received == 0)
+					return true;
+				len = frame::copyFrame(lidar_name, packet->data.data(), received,
+					packet_bytes, compensation, difop);
+				if (!len)
 					continue;
-				for (int i = 0; i < len; i++)
-				{
-					packet_bytes[i] = packet->data[i];
-				}
 				if ((lidar_name == "N10" || lidar_name == "L10" || lidar_name == "N10_P") && packet_bytes[len - 1] != N10_CalCRC8(packet_bytes, len - 1))
 					continue;
 				break;
@@ -1315,31 +1235,22 @@ namespace lslidar_driver
 					{
 						std::string line;
 						std::getline(file_reader, line, '\n');
-						for (long unsigned int i = 0; i < line.size() - 1; i++)
+						if (!line.empty() && line.back() == '\r')
+							line.pop_back();
+						const auto bytes = line.size() / 2;
+						if (line.size() % 2 != 0 || bytes < 4 || bytes > frame::capacity)
+							continue;
+						for (std::size_t i = 0; i < bytes * 2; ++i)
 						{
 							line[i] = line[i] - 48;
 							if (line[i] > 9)
 								line[i] = line[i] - 39;
 						}
-
-						for (long unsigned int i = 0; i < (line.size() - 1) / 2; i++)
-						{
+						for (std::size_t i = 0; i < bytes; ++i)
 							packet_bytes[i] = line[i * 2] * 16 + line[i * 2 + 1];
-						}
-						if (lidar_name == "N10" || lidar_name == "L10")
-							len = 58;
-						else if (lidar_name == "M10")
-							len = 92;
-						else if (lidar_name == "N10_P")
-							len = 108;
-						else if (lidar_name == "M10_GPS")
-							len = 102;
-						else
-						{
-							int len_H = packet_bytes[2];
-							int len_L = packet_bytes[3];
-							len = len_H * 256 + len_L;
-						}
+						len = frame::scanLength(lidar_name, packet_bytes);
+						if (!len || static_cast<std::size_t>(len) > bytes)
+							continue;
 						if (lidar_name == "N10_P" || lidar_name == "M10_DOUBLE")
 							LslidarDriver::data_processing_2(packet_bytes, len);
 						else
@@ -1353,16 +1264,12 @@ namespace lslidar_driver
 			{
 				while (true)
 				{
-					difop = false;
-					len = 0;
 					len = LslidarDriver::receive_data(packet_bytes);
-					if ((lidar_name == "M10" || lidar_name == "M10_DOUBLE" || lidar_name == "M10_GPS" || lidar_name == "M10_P" || lidar_name == "M10_PLUS") && compensation)
-					{
-						if (packet_bytes[2] == 0x55 && packet_bytes[3] == 0x00 && packet_bytes[186] == 0xFA && packet_bytes[187] == 0xFB)
-							difop = true;
-					}
-					if (len == 0)
+					if (!len)
 						continue;
+					difop = compensation && len == frame::difop_size &&
+						frame::isDifopHeader(lidar_name, packet_bytes) &&
+						packet_bytes[186] == 0xFA && packet_bytes[187] == 0xFB;
 					break;
 				}
 			}
@@ -1376,7 +1283,6 @@ namespace lslidar_driver
 			else
 				LslidarDriver::data_processing(packet_bytes, len);
 		}
-		delete packet_bytes;
 		return true;
 	}
 
